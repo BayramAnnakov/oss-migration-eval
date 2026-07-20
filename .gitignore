@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+
+# Per-run working files (never commit real task data, refs, or provider pins)
+tasks.py
+provider_pins.json
+outputs/
+splits.json
+
+# Secrets
+.env
+*.key
+OR_KEY*
