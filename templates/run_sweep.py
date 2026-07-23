@@ -10,7 +10,7 @@ Usage:  OR_KEY=<key> python3 run_sweep.py
 Needs:  tasks.py (schema in build_golden.py docstring), provider_pins.json (pick_candidates.py pin)
 Output: outputs/seeds_raw.json - one record per task x case x model x seed
 """
-import os, json, time, statistics, urllib.request, urllib.error
+import os, json, time, hashlib, statistics, urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tasks import TASKS, MODELS, SEEDS
 try:
@@ -23,6 +23,13 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 WORKERS = 5
 OUT = "outputs/seeds_raw.json"
 PINS = json.load(open("provider_pins.json")) if os.path.exists("provider_pins.json") else {}
+
+def prompt_hash(t, case):                        # fingerprints what actually went into the call, so editing
+    payload = json.dumps([t["system"], case["input"], t["max_tokens"], t["temperature"]],
+                          sort_keys=True)         # a task's prompt/input/params invalidates cached cells
+    return hashlib.sha1(payload.encode()).hexdigest()[:12]
+
+EXPECTED_HASH = {(t["task"], c["id"]): prompt_hash(t, c) for t in TASKS for c in t["cases"]}
 
 def call(model, system, user, max_tokens, temperature, seed):
     body = {"model": model,
@@ -71,10 +78,22 @@ def call_retry(*a):
 # resume support
 os.makedirs("outputs", exist_ok=True)
 done = {}
+skipped_errors = stale = 0
 if os.path.exists(OUT):
     for r in json.load(open(OUT)):
+        if r.get("error"):                        # errored cells (429/500/timeout) are NOT done - retry them
+            skipped_errors += 1
+            continue
+        expected = EXPECTED_HASH.get((r["task"], r["case"]))
+        stored = r.get("prompt_hash")              # missing on pre-hash data: trust it (no forced re-sweep)
+        if stored and expected and stored != expected:
+            stale += 1                             # task/case prompt or params changed since this cell ran
+            continue
         done[(r["task"], r["case"], r["model"], r["seed"])] = r
-    print(f"resuming: {len(done)} cells already present")
+    note = []
+    if skipped_errors: note.append(f"{skipped_errors} errored cell(s) will be retried")
+    if stale: note.append(f"{stale} stale cell(s) (prompt/params changed) will be re-run")
+    print(f"resuming: {len(done)} cells already present" + (f" ({'; '.join(note)})" if note else ""))
 
 jobs = []
 for t in TASKS:
@@ -96,11 +115,12 @@ model_costs = {}    # per-model cost history for runaway detection (global media
 
 def work(job):
     t, case, model, seed = job
+    ph = EXPECTED_HASH[(t["task"], case["id"])]
     try:
         out = call_retry(model, t["system"], case["input"], t["max_tokens"], t["temperature"], seed)
-        return {"task": t["task"], "case": case["id"], "model": model, "seed": seed, **out}
+        return {"task": t["task"], "case": case["id"], "model": model, "seed": seed, "prompt_hash": ph, **out}
     except Exception as e:
-        return {"task": t["task"], "case": case["id"], "model": model, "seed": seed,
+        return {"task": t["task"], "case": case["id"], "model": model, "seed": seed, "prompt_hash": ph,
                 "error": str(e), "content": ""}
 
 with ThreadPoolExecutor(max_workers=WORKERS) as ex:

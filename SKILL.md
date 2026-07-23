@@ -137,6 +137,7 @@ Typical run order in a fresh working directory:
 - `templates/grade.py` - deterministic metrics per task type, pass-rate/MAE with error bars, pairwise z-tests, cost-savings table
 - `templates/judge.py` - blind, shuffled, multi-family panel across seeds; mean +/- std +/- stderr with CI; advisory-only fabrication flags
 - `templates/report_template.md` - the decision report skeleton
+- `templates/selftest.py` - offline regression suite for the harness logic itself (no API key needed); run after editing any template
 
 Adapt the templates to the task; they are scaffolds, not a framework. Keep the harness boring - the thinking lives in metric choice and the verdict. For calibration: the reference experiment's full harness (9 models x 8 cases x 5 seeds + 3-judge panel) cost ~$1.15; never cut seeds to save cents.
 
