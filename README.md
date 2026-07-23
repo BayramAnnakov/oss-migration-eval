@@ -59,6 +59,17 @@ python3 judge.py               # blind multi-family panel for subjective tasks
 
 A full reference run (9 models × 8 cases × 5 seeds + a 3-judge panel) costs about **$1** on OpenRouter. Never cut seeds to save cents.
 
+## Testing the templates
+
+`templates/selftest.py` is an offline regression suite for the harness logic itself (grading, split
+assignment, sweep resume) — no API key or network access needed:
+
+```bash
+python3 templates/selftest.py
+```
+
+Run it after modifying any template, before trusting it against real API spend.
+
 ## Requirements
 
 - [Claude Code](https://claude.com/claude-code)

@@ -74,7 +74,11 @@ def ref_for(task, case):
         return None                            # subjective with no ref: judged by the panel
     if not g.get("human_validated"):
         raise SystemExit(f'REFUSING: golden ref for {key} is not human_validated - validate it first (build_golden.py).')
-    return extract_json(g["ref_raw"]) if task["kind"] == "structured" else g["ref_raw"]
+    if task["kind"] == "structured":
+        return extract_json(g["ref_raw"])
+    if task["kind"] == "numeric":                 # parse the number out of the frontier's raw completion -
+        return first_num(g["ref_raw"])            # a bare string always fails the numeric isinstance check below
+    return g["ref_raw"]
 
 def cells(task, case_id, model):               # gradeable records only (drop network-error cells - M10)
     return [r for r in RAW if r["task"] == task and r["case"] == case_id
