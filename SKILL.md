@@ -49,6 +49,7 @@ Full procedure with rationale and per-step artifacts in `references/methodology.
 - A migration candidate must be high-frequency, high-cost, repeatable, and have a checkable output. Migrate one narrow task at a time, never "the pipeline."
 - Run the triage gates (`references/triage.md`) on each candidate now: material spend, checkable output, tolerance for any quality dip, a stable frontier baseline, a stable task definition, and "is this even a model-cost problem or is it prompt bloat/caching."
 - Refuse or redirect bad fits here, before any harness exists.
+- Once `tasks.py` has a first draft, run `templates/preflight.py validate` (free, offline) before spending anything - it catches schema mistakes (duplicate case ids, an unsigned-off pasted ref, a bad `kind`) that the later scripts would otherwise discover mid-sweep. `preflight.py estimate` (needs `OR_KEY`) gives a live worst-case $ ceiling before `run_sweep.py` runs.
 
 ### Step 1 - Frame the task, choose the accuracy metric
 
@@ -90,7 +91,7 @@ Full procedure with rationale and per-step artifacts in `references/methodology.
 
 - The acceptable savings-per-quality-point ratio is a BUSINESS decision the user makes - 25% loss for 80% savings is a great trade for internal scoring and a terrible one for customer-facing copy. Present the table; don't decide for them.
 - Recommend per task one of four: **swap** (tied, or loss inside stated tolerance) / **swap-with-guard** (tied but with a known failure mode a deterministic guard or verify-gate covers) / **optimize-first** (close but under threshold) / **keep frontier** (no acceptable swap - say it plainly; a valid, successful outcome).
-- Write the report from `templates/report_template.md`, limitations paragraph included. For contested or strategic verdicts (brand risk vs savings), a `council` pass on the finished table is cheap.
+- Write the report from `templates/report_template.md`, limitations paragraph included - `templates/build_report.py` assembles the tradeoff table, tied-vs-worse reading, and limitations paragraph mechanically from `grade_agg.json`/`judge_agg.json`, but the Verdict and per-task Recommendation stay `<FILL IN>`: that call is the user's, not the tool's. For contested or strategic verdicts (brand risk vs savings), a `council` pass on the finished table is cheap.
 
 ### Step 7 (optional) - Close the gap
 
@@ -125,19 +126,23 @@ All templates read the API key from env `OR_KEY`, are resumable, and print progr
 Typical run order in a fresh working directory:
 
 1. Write `tasks.py` (tasks + cases; references empty where unknown)
-2. `build_golden.py` - propose frontier references, assign splits, STOP for human validation
-3. `pick_candidates.py discover` then `pin` - live shortlist data + `provider_pins.json`
-4. `run_sweep.py` - the N-seed pinned sweep -> `outputs/seeds_raw.json`
-5. `grade.py` (local, free) and, for subjective tasks, `judge.py` - metrics, error bars, tradeoff table
-6. Fill `report_template.md`
+2. `preflight.py validate` - offline schema check, free, before anything else touches an API
+3. `preflight.py estimate` - live pricing -> worst-case $ ceiling + a remaining-credit check
+4. `build_golden.py` - propose frontier references, assign splits, STOP for human validation
+5. `pick_candidates.py discover` then `pin` - live shortlist data + `provider_pins.json`
+6. `run_sweep.py` - the N-seed pinned sweep -> `outputs/seeds_raw.json`
+7. `grade.py` (local, free) and, for subjective tasks, `judge.py` - metrics, error bars, tradeoff table
+8. `build_report.py` - assembles `outputs/report.md` from the above; fill in the `<FILL IN>` business-call spots
 
+- `templates/preflight.py` - `validate` (offline schema linter: duplicate ids, unsigned-off refs, bad kind, judge-family overlap) and `estimate` (live pricing -> worst-case cost ceiling + credit check) - catches mistakes and cost surprises before they cost money
 - `templates/build_golden.py` - frontier reference proposals + dev/test/val splits + hard-case warnings
 - `templates/pick_candidates.py` - live OpenRouter models/endpoints, highest-precision provider-pin map, shortlist table
 - `templates/run_sweep.py` - N-seed, provider-pinned, concurrent, resumable sweep; records content + cost + latency + served provider
-- `templates/grade.py` - deterministic metrics per task type, pass-rate/MAE with error bars, pairwise z-tests, cost-savings table
-- `templates/judge.py` - blind, shuffled, multi-family panel across seeds; mean +/- std +/- stderr with CI; advisory-only fabrication flags
-- `templates/report_template.md` - the decision report skeleton
-- `templates/selftest.py` - offline regression suite for the harness logic itself (no API key needed); run after editing any template
+- `templates/grade.py` - deterministic metrics per task type, pass-rate/MAE with error bars, pairwise z-tests, cost-savings table; also persists `outputs/grade_agg.json` for `build_report.py`
+- `templates/judge.py` - blind, shuffled, multi-family panel across seeds; mean +/- std +/- stderr with CI; advisory-only fabrication flags; persists `outputs/judge_agg.json`
+- `templates/build_report.py` - mechanically assembles `outputs/report.md` from `grade_agg.json`/`judge_agg.json` - never decides the verdict or per-task recommendation itself; those stay `<FILL IN>` placeholders (rigor.md: that judgment is the user's)
+- `templates/report_template.md` - the decision report skeleton `build_report.py` follows
+- `templates/selftest.py` - offline regression suite for every template's non-network logic (no API key needed); run after editing any template; CI runs it on every push/PR
 
 Adapt the templates to the task; they are scaffolds, not a framework. Keep the harness boring - the thinking lives in metric choice and the verdict. For calibration: the reference experiment's full harness (9 models x 8 cases x 5 seeds + 3-judge panel) cost ~$1.15; never cut seeds to save cents.
 

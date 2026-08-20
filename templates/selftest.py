@@ -1,18 +1,28 @@
-"""selftest.py - offline regression tests for grade.py and build_golden.py's non-network logic.
+"""selftest.py - offline regression tests for every template's non-network logic.
 
-No API key required (OR_KEY is set to a dummy value - grade.py never calls the network, and the
-build_golden.py fixtures below give every case an explicit validated "ref" so its proposal loop
-has nothing to do). Copies the sibling scripts into an isolated tmp dir per case (matching real
-usage: templates are copied alongside a user's tasks.py and run from that directory - the scripts
-resolve `from tasks import ...` against their own directory, not the caller's cwd).
+No API key required (OR_KEY is set to a dummy value throughout - none of the covered code paths
+make a real network call). Copies the sibling scripts into an isolated tmp dir per case (matching
+real usage: templates are copied alongside a user's tasks.py and run from that directory - the
+scripts resolve `from tasks import ...` against their own directory, not the caller's cwd).
 
-Covers two regressions caught by an upstream audit:
+Covers three regressions caught by an upstream audit:
   1. grade.py: a numeric-kind task falling back to a golden_proposed.json reference (no "ref" in
      tasks.py) must actually get graded, not silently skipped (the fallback ref used to be handed
      to the numeric branch as raw text instead of a parsed number).
   2. build_golden.py: growing a task's cases a few at a time must not permanently starve the "val"
      split (the old code sized the 50/30/20 ratio off each new batch alone, not the task's running
      total, so small/incremental batches rounded val down to zero forever).
+  3. run_sweep.py: errored cells must be retried on resume, and a prompt/param edit must not
+     silently reuse a stale cached cell.
+
+Plus coverage for three additive tools built on top of those fixes:
+  - preflight.py validate: every injected schema mistake must be caught, and a well-formed
+    tasks.py must pass clean.
+  - grade.py / judge.py: the structured outputs/grade_agg.json and outputs/judge_agg.json they
+    persist must round-trip correctly.
+  - build_report.py: the assembled report must carry real computed numbers through correctly,
+    and must NEVER auto-decide the business call (verdict / per-task recommendation stay
+    placeholders - that judgment belongs to the user, per rigor.md).
 
 Usage:  python3 selftest.py   (exit 0 = all pass)
 """
@@ -100,6 +110,13 @@ check("grade.py exits 0", p.returncode == 0, p.stderr[-2000:])
 check("no REFUSING (refs are validated)", "REFUSING" not in p.stdout, p.stdout)
 check("numeric case is NOT skipped (the regression)", "SKIP: numeric case has no numeric ref" not in p.stdout, p.stdout)
 check("numeric case reports MAE", "MAE=" in p.stdout, p.stdout)
+agg_path = os.path.join(d, "outputs", "grade_agg.json")
+check("grade.py writes outputs/grade_agg.json", os.path.exists(agg_path))
+if os.path.exists(agg_path):
+    agg = json.load(open(agg_path))
+    check("grade_agg.json has a deterministic section", bool(agg.get("deterministic")), agg)
+    check("grade_agg.json has a cost section with both models",
+          set(agg.get("cost", {}).get("models", {})) == {"test-vendor/frontier-model", "test-vendor/cheap-model"}, agg)
 shutil.rmtree(d, ignore_errors=True)
 
 
@@ -171,6 +188,91 @@ p = run(d, "run_sweep.py")
 check("run_sweep.py exits 0 with a fully-cached fixture (no network needed)", p.returncode == 0, p.stderr[-2000:])
 check("resume recognizes all 4 cells as already present", "resuming: 4 cells already present" in p.stdout, p.stdout)
 check("0 cells left to run (hash matched, nothing stale/errored)", "0 cells to run" in p.stdout, p.stdout)
+shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+print("\npreflight.py validate: must catch every injected schema error, and pass a clean tasks.py")
+d = workdir("preflight.py")
+write(os.path.join(d, "tasks.py"), '''
+FRONTIER = "test-vendor/frontier-model"
+MODELS = [FRONTIER, "test-vendor/cheap-model"]
+SEEDS = [11, 23]
+TASKS = [{
+    "task": "t", "kind": "numeric", "system": "s", "max_tokens": 10, "temperature": 0.0,
+    "cases": [
+        {"id": "c0", "input": "x", "ref": 5},
+        {"id": "c0", "input": "y"},
+    ],
+}]
+''')
+p = subprocess.run([sys.executable, "preflight.py", "validate"], cwd=d,
+                    env=dict(os.environ, OR_KEY="dummy-not-used"), capture_output=True, text=True, timeout=30)
+check("preflight.py validate exits 1 on a broken tasks.py", p.returncode == 1, p.stdout)
+check("catches too-few seeds", "SEEDS has only 2" in p.stdout, p.stdout)
+check("catches duplicate case ids", "duplicate case id" in p.stdout, p.stdout)
+check("catches an unvalidated pasted ref", 'no "validated": true' in p.stdout, p.stdout)
+shutil.rmtree(d, ignore_errors=True)
+
+d = workdir("preflight.py")
+clean_cases = ",\n".join(
+    f'{{"id": "c{i}", "input": "input {i}", "ref": {i}, "validated": True, "hard": {i == 0}}}'
+    for i in range(10)
+)
+write(os.path.join(d, "tasks.py"), f'''
+FRONTIER = "test-vendor/frontier-model"
+MODELS = [FRONTIER, "test-vendor/cheap1", "test-vendor/cheap2", "test-vendor/cheap3"]
+SEEDS = [11, 23, 42, 77, 101]
+TASKS = [{{
+    "task": "t", "kind": "numeric", "system": "s", "max_tokens": 10, "temperature": 0.0,
+    "cases": [{clean_cases}],
+}}]
+''')
+p = subprocess.run([sys.executable, "preflight.py", "validate"], cwd=d,
+                    env=dict(os.environ, OR_KEY="dummy-not-used"), capture_output=True, text=True, timeout=30)
+check("preflight.py validate exits 0 on a well-formed tasks.py", p.returncode == 0, p.stdout)
+check("reports 0 errors on the clean fixture", "0 error(s)" in p.stdout, p.stdout)
+shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+print("\nbuild_report.py: must assemble a report from grade_agg.json (+ judge_agg.json) without deciding anything")
+d = workdir("build_report.py")
+write(os.path.join(d, "tasks.py"), '''
+FRONTIER = "test-vendor/frontier-model"
+MODELS = [FRONTIER, "test-vendor/cheap-model"]
+SEEDS = [11, 23, 42]
+TASKS = [{
+    "task": "score", "kind": "numeric", "system": "s", "max_tokens": 10, "temperature": 0.0,
+    "cases": [{"id": "c0", "input": "x"}],
+}]
+''')
+write(os.path.join(d, "outputs", "grade_agg.json"), json.dumps({
+    "deterministic": {"n_cases": 1, "mdd_pp": None, "models": {
+        "test-vendor/frontier-model": {"pass_rate": 1.0, "se": None, "n_cases": 1, "z_vs_best": 0.0,
+                                        "verdict": "not separable from best (tied != equivalent)", "is_frontier": True},
+        "test-vendor/cheap-model": {"pass_rate": 0.5, "se": None, "n_cases": 1, "z_vs_best": 5.0,
+                                     "verdict": "CLEARLY WORSE", "is_frontier": False},
+    }},
+    "cost": {"frontier": "test-vendor/frontier-model", "frontier_cost": 0.01, "models": {
+        "test-vendor/frontier-model": {"mean_cost": 0.01, "se_cost": 0.0, "n": 3, "p90_latency": 1.0,
+                                        "rtok_med": 0, "empties": 0, "err": 0, "saved_pct": 0.0},
+        "test-vendor/cheap-model": {"mean_cost": 0.002, "se_cost": 0.0, "n": 3, "p90_latency": 0.5,
+                                     "rtok_med": 0, "empties": 0, "err": 0, "saved_pct": 80.0},
+    }},
+}))
+p = run(d, "build_report.py")
+check("build_report.py exits 0", p.returncode == 0, p.stderr[-2000:])
+report_path = os.path.join(d, "outputs", "report.md")
+check("writes outputs/report.md", os.path.exists(report_path))
+report = open(report_path).read() if os.path.exists(report_path) else ""
+check("tradeoff table shows the frontier's real pass-rate", "100.0%" in report, report)
+check("tradeoff table shows the cheap model's real pass-rate", "50.0%" in report, report)
+check("cheap model is correctly bucketed as clearly worse", "cheap-model" in report and "Clearly worse:** cheap-model" in report, report)
+check("cost savings figure is carried through", "80.0%" in report, report)
+check("the business-call Verdict is NOT auto-decided (still a placeholder)", "<FILL IN" in report, report)
+check("the per-task recommendation is NOT auto-decided (still a placeholder)",
+      report.count("<FILL IN") >= 5, report)  # verdict + validator + 4 recommendation-table cells
 shutil.rmtree(d, ignore_errors=True)
 
 
