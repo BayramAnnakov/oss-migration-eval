@@ -127,12 +127,15 @@ for m in ranked:
     se = sd / len(s) ** 0.5
     z = (statistics.mean(ts) - mean) / max((tse ** 2 + se ** 2) ** 0.5, 1e-9)
     verdict = "not separable from top (tied != equivalent)" if z <= 1.96 else "CLEARLY WORSE"
-    loss = f"  loss_vs_frontier={100*(fr_mean-mean)/fr_mean:5.1f}%" if fr_mean else ""
+    loss_pct = 100 * (fr_mean - mean) / fr_mean if fr_mean else None   # persisted below, not just printed
+    loss = f"  loss_vs_frontier={loss_pct:5.1f}%" if loss_pct is not None else ""
     star = " <- frontier" if m == FRONTIER else ""
     print(f'  {m.split("/")[-1]:26s} {mean:5.2f} +/- {sd:4.2f} [{mean-1.96*se:.2f}-{mean+1.96*se:.2f}] '
           f'(n={len(s)})  z={z:4.2f} {verdict}{loss}{star}')
     out[m] = {"mean": round(mean, 2), "std": round(sd, 2), "stderr": round(se, 2), "n": len(s),
-              "z_vs_top": round(z, 2), "judge_fab_flags_advisory": f"{fab[m]}/{fabn[m]}"}
+              "z_vs_top": round(z, 2), "verdict": verdict, "is_frontier": m == FRONTIER,
+              "loss_vs_frontier_pct": round(loss_pct, 1) if loss_pct is not None else None,
+              "judge_fab_flags_advisory": f"{fab[m]}/{fabn[m]}"}
 
 # ---- per-judge breakdown: does any single judge drive the ranking? (rigor.md #6, M15) ----
 print("\nPER-JUDGE mean per model (watch for one judge disagreeing with the panel):")

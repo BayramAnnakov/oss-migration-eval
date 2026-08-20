@@ -17,6 +17,8 @@ Honesty (matches this skill's own rules):
     which is absence of evidence, not proof of equivalence.
 
 Usage:  python3 grade.py            (no API calls - pure local computation)
+Output: prints the console report; also writes outputs/grade_agg.json (structured mirror of the
+        deterministic pass-rate + cost/latency sections) for templates/build_report.py to consume.
 """
 import os, json, re, math, statistics
 from collections import Counter, defaultdict
@@ -74,7 +76,11 @@ def ref_for(task, case):
         return None                            # subjective with no ref: judged by the panel
     if not g.get("human_validated"):
         raise SystemExit(f'REFUSING: golden ref for {key} is not human_validated - validate it first (build_golden.py).')
-    return extract_json(g["ref_raw"]) if task["kind"] == "structured" else g["ref_raw"]
+    if task["kind"] == "structured":
+        return extract_json(g["ref_raw"])
+    if task["kind"] == "numeric":                 # parse the number out of the frontier's raw completion -
+        return first_num(g["ref_raw"])            # a bare string always fails the numeric isinstance check below
+    return g["ref_raw"]
 
 def cells(task, case_id, model):               # gradeable records only (drop network-error cells - M10)
     return [r for r in RAW if r["task"] == task and r["case"] == case_id
@@ -146,6 +152,12 @@ for t in TASKS:
                 print(f'  {name:26s} fabricated_metric={nf}/{len(recs)}{" e.g." + ex if ex else ""}  '
                       f'banned={nb}/{len(recs)}  len_violations={nw}/{len(recs)}')
 
+def nan_to_none(x):                            # NaN isn't valid JSON; null is the honest "n/a"
+    return None if isinstance(x, float) and x != x else x
+
+det_agg = None
+cost_agg = None
+
 # ---- CASE-CLUSTERED pass-rate: unit = case, not cell (temp-0 seeds are near-replicates, M2/M3) ----
 gradeable = {m: fr for m, fr in case_fracs.items() if fr}
 if gradeable:
@@ -164,6 +176,7 @@ if gradeable:
     ses = [s[1] for s in stats.values() if s[1] == s[1]]
     pooled = statistics.mean(ses) if ses else float("nan")
     mdd = 1.96 * math.sqrt(2) * pooled if pooled == pooled else float("nan")
+    det_agg = {"n_cases": kmax, "mdd_pp": nan_to_none(mdd * 100 if mdd == mdd else float("nan")), "models": {}}
     for m in sorted(stats, key=lambda m: -stats[m][0]):
         rate, se, k = stats[m]
         bse = stats[best][1]
@@ -173,6 +186,8 @@ if gradeable:
         se_str = f"{se*100:4.1f}pp" if se == se else " n/a "
         star = " <- frontier baseline" if m == FRONTIER else ""
         print(f'  {m.split("/")[-1]:26s} {rate*100:5.1f}% +/- {se_str} (n_cases={k})  z_vs_best={z:4.2f}  {verdict}{star}')
+        det_agg["models"][m] = {"pass_rate": rate, "se": nan_to_none(se), "n_cases": k,
+                                 "z_vs_best": z, "verdict": verdict, "is_frontier": m == FRONTIER}
     if mdd == mdd:
         print(f'\n  Minimum difference detectable at n_cases={kmax}: ~{mdd*100:.0f}pp. '
               f'Smaller gaps are UNDETECTABLE here - "tied" = insufficient evidence, not equivalence.')
@@ -191,6 +206,7 @@ for r in RAW:
     rtoks[m].append(r.get("reasoning_tokens", 0) or 0)
     empties[m] += 0 if r.get("content", "").strip() else 1
 fr_cost = statistics.mean(costs[FRONTIER]) if costs.get(FRONTIER) else float("nan")
+cost_agg = {"frontier": FRONTIER, "frontier_cost": nan_to_none(fr_cost), "models": {}}
 for m in sorted(MODELS_ORDER, key=lambda m: statistics.mean(costs[m]) if costs.get(m) else 9e9):
     c = costs.get(m, [])
     if not c: continue
@@ -199,6 +215,12 @@ for m in sorted(MODELS_ORDER, key=lambda m: statistics.mean(costs[m]) if costs.g
     print(f'  {m.split("/")[-1]:26s} n={len(c):3d}  ${mean_c:.4f}+/-{se_c:.4f}/call  '
           f'lat p90={p90(lats[m]):5.1f}s  rtok_med={int(statistics.median(rtoks[m]))//1:5d}  '
           f'empties={empties[m]}  err={errcells[m]}  saved={saved:5.1f}%')
+    cost_agg["models"][m] = {"mean_cost": mean_c, "se_cost": se_c, "n": len(c),
+                              "p90_latency": nan_to_none(p90(lats[m])), "rtok_med": int(statistics.median(rtoks[m])),
+                              "empties": empties[m], "err": errcells[m], "saved_pct": nan_to_none(saved)}
 print(f"\nfrontier baseline: {FRONTIER}  ${fr_cost:.4f}/call (measured)")
 print("Note: savings driven by one runaway cell are fragile - check the per-call stderr and run_sweep's top-cost cells.")
 print("Next: judge.py for subjective quality, then fill templates/report_template.md.")
+
+json.dump({"deterministic": det_agg, "cost": cost_agg}, open("outputs/grade_agg.json", "w"), indent=2)
+print("saved -> outputs/grade_agg.json (structured stats for build_report.py)")
