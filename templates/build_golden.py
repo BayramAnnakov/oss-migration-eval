@@ -52,6 +52,7 @@ TASKS = [{
 --------------------------------------------------------------------------------------------
 """
 import os, sys, json, time, random, urllib.request, urllib.error
+from collections import Counter
 from tasks import TASKS, FRONTIER
 
 KEY = os.environ["OR_KEY"]
@@ -81,6 +82,10 @@ golden = json.load(open(OUT)) if os.path.exists(OUT) else {}   # resumable
 
 # 1. split assignment - PRESERVE any prior assignment so adding a case never reshuffles existing
 #    splits (that would contaminate the dev/test/val boundary the optimization loop depends on - M6).
+#    New cases are assigned against the TASK'S RUNNING TOTAL, not just this batch: sizing the ratio
+#    off len(fresh) alone starves val for any task grown a few cases at a time (e.g. two cases added
+#    now, two more added later -> 50/30/20 of "2" rounds to dev/test every time, val never fires).
+RATIO = {"dev": 0.5, "test": 0.3, "val": 0.2}
 SPLITS_OUT = "outputs/splits.json"
 prior = json.load(open(SPLITS_OUT)) if os.path.exists(SPLITS_OUT) else {}
 rng = random.Random(2026)
@@ -89,9 +94,12 @@ for t in TASKS:
         c["split"] = c.get("split") or prior.get(f'{t["task"]}/{c["id"]}')
     fresh = [c for c in t["cases"] if not c.get("split")]   # only genuinely new cases get shuffled+assigned
     rng.shuffle(fresh)
-    n = len(fresh)
-    for i, c in enumerate(fresh):
-        c["split"] = "dev" if i < n * 0.5 else ("test" if i < n * 0.8 else "val")
+    total = len(t["cases"])                                 # target ratios are of the WHOLE task, prior included
+    counts = Counter(c["split"] for c in t["cases"] if c.get("split"))
+    for c in fresh:                                          # greedily fill whichever split is furthest under quota
+        split = max(RATIO, key=lambda s: RATIO[s] * total - counts.get(s, 0))
+        c["split"] = split
+        counts[split] += 1
 # persist splits for EVERY case (grade.py + the optimization loop read this; cases with a ref in
 # tasks.py would otherwise have no persisted split)
 json.dump({f'{t["task"]}/{c["id"]}': c["split"] for t in TASKS for c in t["cases"]},
