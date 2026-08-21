@@ -32,6 +32,21 @@ Baked in, because a naive eval lies to you:
 - **Human-validated oracle, enforced** — the scripts refuse to grade against a reference no human signed off on.
 - **Refuses bad-fit candidates** — one-off tasks, no checkable output, safety-critical quality bars, or a frontier baseline that isn't itself stable.
 
+## How this differs from a general eval framework
+
+[promptfoo](https://github.com/promptfoo/promptfoo), [DeepEval](https://github.com/confident-ai/deepeval), and [RAGAS](https://github.com/vibrantlabsai/ragas) are general-purpose LLM eval tools — CI-gated quality checks, RAG-specific metrics, red-teaming. They answer *"is this output good?"* This skill answers a narrower, different question: *"can I stop paying for the expensive model on this one task, and how do I know for sure?"*
+
+| | General eval frameworks (promptfoo, DeepEval, RAGAS) | oss-migration-eval |
+|---|---|---|
+| Question answered | Is this output good? | Can I swap this model for a cheaper one, safely? |
+| Typical output | A score or pass/fail gate | A go/no-go verdict with error bars, or an honest "no clear winner" |
+| Seeds / repeats | Usually 1 run per case | ≥ 3 (default 5) — single-seed rankings are treated as noise, not a result |
+| OpenRouter provider/quant pinning | Not handled | Built in and enforced (`pick_candidates.py`, `run_sweep.py`) — unpinned routing silently serves a different quantization call-to-call |
+| Statistical tie handling | Not typically reported | Pairwise z-test; "tied" is reported as *insufficient evidence*, never papered over into a false winner |
+| Business framing | Technical quality score | Cost-savings vs. accuracy-loss tradeoff table, for a decision a human makes |
+
+If you need general-purpose CI eval gates or RAG metrics, those tools are the right fit. If the question is specifically "can I downshift this one expensive, recurring task," this skill is built for exactly that decision.
+
 ## Install
 
 Clone into your Claude Code skills directory:

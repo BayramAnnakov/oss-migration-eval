@@ -24,6 +24,8 @@ With overlapping CIs, "who's best" is unanswerable - but "who's clearly worse" u
 
 OpenRouter load-balances each model across backends serving different quantizations. The reference experiment discovered its Round 2 data had silently served one flagship at int4/fp4 - it was benchmarking a lobotomized copy and attributing the result to the model.
 
+This isn't a one-off scar - it's a live, recognized failure mode. A LessWrong writeup, ["Not Pinning Your OpenRouter Provider Might Invalidate Your Research"](https://www.lesswrong.com/posts/KsyoSAyBRXtwzSugg/not-pinning-your-openrouter-provider-might-invalidate-your), independently documents the same corruption path across other research codebases and argues most projects using OpenRouter don't pin at all. `pick_candidates.py` and `run_sweep.py` already build and enforce the fix this skill's own scar taught it to need.
+
 - Pin every candidate to ONE highest-precision provider: `"provider": {"order": ["<name>"], "allow_fallbacks": false}`.
 - Build the pin map from the live endpoints API (precision ranking: fp32 > bf16/fp16 > fp8 > int8 > fp4/int4).
 - Record the served provider on every response and verify the pin held.
